@@ -1,0 +1,62 @@
+name: OSC check of 16
+on:
+  workflow_dispatch:
+    inputs:
+      target_ref:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  names:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            asset: vfox_1.1.1_linux_x86_64.tar.gz
+          - os: macos-15-intel
+            asset: vfox_1.1.1_macos_x86_64.tar.gz
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.target_ref }}
+          fetch-depth: 2
+          persist-credentials: false
+      - run: 'echo "checked-out SHA: $(git rev-parse HEAD)"'
+      - name: vfox
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/v" "$RUNNER_TEMP/bin"; cd "$RUNNER_TEMP/v"
+          gh release download v1.1.1 -R version-fox/vfox -p '${{ matrix.asset }}'
+          tar xzf ./*.tar.gz; find . -name vfox -type f -exec cp {} ../bin/ \;
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Folders with shell characters in their names
+        run: |
+          set +e -uo pipefail
+          unset DART_SDK DART_HOME FLUTTER_HOME XDG_DATA_HOME ASDF_DATA_DIR
+          base=$(mktemp -d); bad=0; n=0
+          git archive --format=zip -o "$base/after.zip" HEAD
+          git archive --format=zip -o "$base/before.zip" HEAD^
+          try() { # ZIP WANT NAME
+            n=$((n+1)); export HOME="$base/home$n"; mkdir -p "$HOME"
+            vfox add dart --source "$base/$1.zip" > /dev/null
+            export MISE_DATA_DIR="$base/$n/$3"; sdk="$MISE_DATA_DIR/installs/dart/3.5.4"
+            mkdir -p "$sdk/bin"; echo 3.5.4 > "$sdk/version"; printf '#!/bin/sh\n' > "$sdk/bin/dart"; chmod +x "$sdk/bin/dart"
+            out=$(cd "$base" && vfox link --detect -y dart 2>&1)
+            if grep -qF -- "-> $sdk" <<< "$out"; then got=found; else got=missed; fi
+            printf '%-6s %-7s %s\n' "$1" "$got" "$3"
+            [ "$got" = "$2" ] || { bad=1; printf '%s\n' "$out"; }
+          }
+          for name in '$tools' '$(touch RAN)' '`touch RAN`' 'the "new" one' 'two\\slashes'; do
+            try before missed "$name"; ls "$base/RAN" 2>/dev/null && { echo '  its command was run'; rm "$base/RAN"; }
+            try after found "$name"; [ -e "$base/RAN" ] && { echo '  its command was run'; bad=1; rm "$base/RAN"; }
+          done
+          try before found 'one\slash'; try after found 'one\slash'; try before found "it's plain"; try after found "it's plain"
+          exit $bad
