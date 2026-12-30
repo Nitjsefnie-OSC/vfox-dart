@@ -1,0 +1,81 @@
+name: OSC check of 14
+on:
+  workflow_dispatch:
+    inputs:
+      target_ref:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  real:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.target_ref }}
+          persist-credentials: false
+      - run: 'echo "checked-out SHA: $(git rev-parse HEAD)"'
+      - name: vfox and mise
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          if [ "$RUNNER_OS" = Windows ]; then a='vfox_1.1.1_windows_x86_64.zip' m='mise-v*-windows-x64.zip'; else a='vfox_1.1.1_linux_x86_64.tar.gz' m='mise-v*-linux-x64.tar.gz'; fi
+          cd "$RUNNER_TEMP"
+          gh release download v1.1.1 -R version-fox/vfox -p "$a"
+          gh release download -R jdx/mise -p "$m"
+          for f in *.zip; do [ -e "$f" ] && 7z x -y -bso0 "$f"; done
+          for f in *.tar.gz; do [ -e "$f" ] && tar xzf "$f"; done
+          find . \( -name vfox -o -name vfox.exe -o -name mise -o -name mise.exe -o -name 'mise-shim.exe' \) -type f -exec cp {} bin/ \;
+          chmod +x bin/*
+          (cygpath -w "$RUNNER_TEMP/bin" 2>/dev/null || echo "$RUNNER_TEMP/bin") >> "$GITHUB_PATH"
+      - name: Link what mise installed, then upgrade
+        run: |
+          set -uo pipefail
+          git archive --format=zip -o "$RUNNER_TEMP/dart.zip" HEAD
+          vfox --version; mise --version
+          vfox add dart --source "$RUNNER_TEMP/dart.zip" > /dev/null
+          mise install dart@3.13.4 && mise use -g dart@3.13.4
+          d=$(dirname "$(mise where dart@3.13.4)"); ls -l "$d"
+          vfox link --detect -y dart 2>&1 | grep -E 'dart@' || echo NOTHING
+          mise install dart@3.13.7
+          mise uninstall dart@3.13.4 || true
+          mise use -g dart@3.13.7
+          ls -l "$d"
+          vfox list dart
+          echo "--- vfox exec dart@3.13.4"; vfox exec dart@3.13.4 -- dart --version 2>&1 || true
+          echo "--- vfox doctor"; vfox doctor dart@3.13.4 2>&1 || true
+      - name: The same with Homebrew
+        if: runner.os == 'Linux'
+        run: |
+          set -uo pipefail
+          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+          brew tap dart-lang/dart
+          brew trust dart-lang/dart 2>/dev/null || true
+          brew install dart-lang/dart/dart 2>&1 | tail -3
+          p=$(brew --prefix); ls -l "$p/opt" | grep dart; ls "$p/Cellar/dart"
+          vfox link --detect -y dart 2>&1 | grep -E 'dart@' || echo NOTHING
+          echo "--- with DART_SDK as brew prints it"
+          v=$(cat "$p/opt/dart/libexec/version"); vfox uninstall "dart@$v" > /dev/null
+          DART_SDK="$p/opt/dart/libexec" vfox link --detect -y dart 2>&1 | grep -E 'dart@'
+          vfox exec "dart@$v" -- dart --version
+      - name: The same with Scoop
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:SCOOP = "$HOME\scoop"
+          iex "& {$(irm get.scoop.sh)} -RunAsAdmin"
+          $env:PATH = "$HOME\scoop\shims;$env:PATH"
+          scoop install dart 2>&1 | Select-Object -Last 2
+          $env:PATH = "$HOME\scoop\apps\dart\current\bin;$env:PATH"
+          vfox link --detect -y dart 2>&1 | Select-String 'dart@'
